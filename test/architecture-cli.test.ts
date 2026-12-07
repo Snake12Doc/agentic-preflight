@@ -71,6 +71,8 @@ async function runPreflight(root: string, checks: string[] = []) {
     await readFile(join(root, ".agentic-preflight", "latest-report.json"), "utf8"),
   ) as PreflightReport;
   expect(report.root).toBe(root);
+  expect(report.version).toBe(1);
+  expect(report).not.toHaveProperty("architecture");
   return { result, report };
 }
 

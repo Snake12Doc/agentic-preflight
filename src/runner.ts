@@ -2,16 +2,24 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
+import type { ArchitectureRequestOptions } from "./architecture/client-types.js";
+import { openConfiguredArchitectureSession, runAndCloseArchitecture } from "./architecture/configured-session.js";
+import type { ArchitectureReportResult } from "./architecture/result-types.js";
+import { didPreflightPass, validateReport } from "./report-schema.js";
 import type {
   CheckDefinition,
   CheckResult,
   PreflightConfig,
+  PreflightConfigV2,
   PreflightReport,
+  VersionedPreflightConfig,
+  VersionedPreflightReport,
 } from "./types.js";
 
 const OUTPUT_LIMIT = 200_000;
 const REPORT_DIRECTORY = ".agentic-preflight";
 const REPORT_FILE = "latest-report.json";
+export const ARCHITECTURE_CHECK = "architecture";
 
 interface ProcessResult {
   exitCode: number | null;
@@ -148,7 +156,7 @@ async function runCheck(
   root: string,
   name: string,
   definition: CheckDefinition,
-  config: PreflightConfig,
+  config: VersionedPreflightConfig,
 ): Promise<CheckResult> {
   if (!config.security.allowedExecutables.includes(definition.command)) {
     throw new Error(`Executable '${definition.command}' is not allowed`);
@@ -175,38 +183,118 @@ export async function runChecks(
   config: PreflightConfig,
   requestedNames?: string[],
 ): Promise<PreflightReport> {
-  const names = requestedNames?.length ? requestedNames : Object.keys(config.checks);
-  const unknown = names.filter((name) => !(name in config.checks));
+  return runVersionedChecks(root, config, requestedNames);
+}
+
+function cancellationError(): DOMException {
+  return new DOMException("The preflight run was cancelled.", "AbortError");
+}
+
+function assertActive(signal?: AbortSignal): void {
+  if (signal?.aborted) throw cancellationError();
+}
+
+async function runStaticArchitecture(
+  root: string,
+  config: PreflightConfigV2,
+  options: ArchitectureRequestOptions,
+): Promise<ArchitectureReportResult> {
+  const { language } = config.architecture;
+  // The gate is static even when the project allows diagnostics to use a model.
+  const opened = await openConfiguredArchitectureSession(root, {
+    ...config,
+    architecture: { ...config.architecture, allowSemantic: false },
+  }, options);
+  const result = opened.ok
+    ? await runAndCloseArchitecture(opened.value, () => opened.value.check({}, options))
+    : opened;
+  if (!result.ok) {
+    if (result.error.code === "CANCELLED") throw cancellationError();
+    return { status: "ERROR", language, error: result.error };
+  }
+  const { status, style, summary, findings } = result.value;
+  return { status, language, style, summary, findings };
+}
+
+/** Shared orchestration for v1 and v2; report persistence belongs to the caller. */
+export function runVersionedChecks(
+  root: string,
+  config: PreflightConfig,
+  requestedNames?: readonly string[],
+  options?: ArchitectureRequestOptions,
+): Promise<PreflightReport>;
+export function runVersionedChecks(
+  root: string,
+  config: VersionedPreflightConfig,
+  requestedNames?: readonly string[],
+  options?: ArchitectureRequestOptions,
+): Promise<VersionedPreflightReport>;
+export async function runVersionedChecks(
+  root: string,
+  config: VersionedPreflightConfig,
+  requestedNames?: readonly string[],
+  options: ArchitectureRequestOptions = {},
+): Promise<VersionedPreflightReport> {
+  const { signal } = options;
+  assertActive(signal);
+  const native = config.version === 2;
+  const names = requestedNames?.length
+    ? [...requestedNames]
+    : [...Object.keys(config.checks), ...(native ? [ARCHITECTURE_CHECK] : [])];
+  const unknown = names.filter((name) =>
+    !(native && name === ARCHITECTURE_CHECK) && !Object.hasOwn(config.checks, name),
+  );
   if (unknown.length) {
     throw new Error(`Unknown checks: ${unknown.join(", ")}`);
   }
 
-  const startedAt = new Date();
+  const startedAt = new Date().toISOString();
   const results: CheckResult[] = [];
   for (const name of names) {
+    if (native && name === ARCHITECTURE_CHECK) continue;
     const definition = config.checks[name];
     if (definition) {
       results.push(await runCheck(root, name, definition, config));
+      assertActive(signal);
     }
   }
 
+  if (!native) {
+    return {
+      version: 1, root, startedAt, finishedAt: new Date().toISOString(),
+      passed: didPreflightPass(results), results,
+    };
+  }
+
+  const architecture: ArchitectureReportResult = names.includes(ARCHITECTURE_CHECK)
+    ? await runStaticArchitecture(root, config, options)
+    : { status: "NOT_SELECTED" };
+  assertActive(signal);
   return {
-    version: 1,
+    version: 2,
     root,
-    startedAt: startedAt.toISOString(),
+    startedAt,
     finishedAt: new Date().toISOString(),
-    passed: results.every((result) => result.status === "passed"),
+    passed: didPreflightPass(results, architecture),
     results,
+    architecture,
   };
 }
 
-export async function saveReport(root: string, report: PreflightReport): Promise<string> {
+export async function saveReport(
+  root: string,
+  report: VersionedPreflightReport,
+  { signal }: ArchitectureRequestOptions = {},
+): Promise<string> {
+  assertActive(signal);
+  const validated = validateReport(report);
   const directory = join(root, REPORT_DIRECTORY);
   await mkdir(directory, { recursive: true });
   const path = join(directory, REPORT_FILE);
   const temporaryPath = join(directory, `${REPORT_FILE}.${randomUUID()}.tmp`);
   try {
-    await writeFile(temporaryPath, `${JSON.stringify(report, null, 2)}\n`, { flag: "wx" });
+    await writeFile(temporaryPath, `${JSON.stringify(validated, null, 2)}\n`, { flag: "wx" });
+    assertActive(signal);
     await rename(temporaryPath, path);
   } catch (error) {
     await rm(temporaryPath, { force: true });
@@ -215,14 +303,31 @@ export async function saveReport(root: string, report: PreflightReport): Promise
   return path;
 }
 
-export async function loadLatestReport(root: string): Promise<PreflightReport> {
+export async function loadLatestVersionedReport(root: string): Promise<VersionedPreflightReport> {
   const path = join(root, REPORT_DIRECTORY, REPORT_FILE);
+  let raw: string;
   try {
-    return JSON.parse(await readFile(path, "utf8")) as PreflightReport;
+    raw = await readFile(path, "utf8");
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
       throw new Error("No preflight report exists yet. Run a check first.");
     }
     throw error;
   }
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    throw new Error("Invalid preflight report: expected valid JSON.");
+  }
+  return validateReport(value);
+}
+
+/** Legacy reader for callers of the v1 library API. */
+export async function loadLatestReport(root: string): Promise<PreflightReport> {
+  const report = await loadLatestVersionedReport(root);
+  if (report.version !== 1) {
+    throw new Error("This reader supports only version 1 reports. Use 'agentic-preflight report' to read version 2.");
+  }
+  return report;
 }

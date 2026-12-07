@@ -21,7 +21,7 @@ selección de comandos permanece bajo el control del repositorio.
 ## Características
 
 - CLI para inicializar, ejecutar y consultar las comprobaciones del proyecto.
-- Servidor MCP con cuatro herramientas específicas.
+- Herramientas MCP para ejecutar comprobaciones, leer informes y consultar los lenguajes de ArchSentinel.
 - Lista de ejecutables permitidos, tiempos de espera limitados y sin
   interpolación de shell.
 - Informes JSON persistentes para su revisión por agentes y personas.
@@ -131,6 +131,94 @@ absoluta a `dist/cli.js` antes del argumento `mcp`.
 | `run_check` | Ejecuta una comprobación por su nombre y guarda el informe. |
 | `run_preflight` | Ejecuta todas las comprobaciones o un subconjunto seleccionado. |
 | `latest_report` | Lee el informe persistente más reciente. |
+| `archsentinel_list_languages` | Enumera los identificadores de lenguaje anunciados por el servidor MCP de ArchSentinel configurado. |
+| `archsentinel_check` | Diagnostica la arquitectura del proyecto configurado sin ejecutar preflight ni guardar un informe. |
+| `archsentinel_init` | Crea `architecture.yaml` con los valores por defecto de ArchSentinel sin sobrescribir un archivo existente. |
+
+`archsentinel_list_languages` recibe `{}` y devuelve `{ "languages": [...] }`
+como contenido estructurado, sin analizar el proyecto. Las herramientas de
+ArchSentinel requieren un `agentic-preflight.json` versión 2 y un servidor stdio
+de ArchSentinel compilado. Para probarlas en un proyecto aparte, usa esta
+configuración con tus propias rutas absolutas (`node.exe` nativo en Windows).
+El check también necesita el `architecture.yaml` del proyecto.
+
+```json
+{
+  "version": 2,
+  "checks": {},
+  "architecture": {
+    "command": "/ruta/absoluta/a/node",
+    "args": ["/ruta/absoluta/a/ArchSentinel/dist/mcp.js"],
+    "language": "typescript"
+  },
+  "security": {
+    "allowedExecutables": ["/ruta/absoluta/a/node"],
+    "maxTimeoutMs": 30000
+  }
+}
+```
+
+Llama a `archsentinel_check` con `{}` para un análisis estático completo en el
+lenguaje configurado, o usa `language` para elegir un lenguaje anunciado.
+`changed: true` selecciona los cambios de la copia de trabajo de Git; indicar
+una referencia Git en `base` también activa el análisis de cambios. Las
+opciones Git requieren soporte del servidor. `semantic: true` requiere, además
+del soporte del servidor, `architecture.allowSemantic: true` en la configuración
+de confianza del proyecto (desactivado por defecto). La revisión semántica puede
+enviar código fuente al proveedor configurado.
+
+Lee `structuredContent.status`: `PASS` y `FAIL` son análisis completados y ambos
+llevan `isError: false`. Los fallos técnicos llevan `isError: true` y devuelven
+`status: "ERROR"` con un diagnóstico normalizado si ya se eligió el lenguaje.
+Llama a `archsentinel_init` con `{}` para crear `architecture.yaml` solo si no
+existe. Devuelve `{ "result": "created" }` o `{ "result": "already-exists" }`
+como contenido estructurado y no ejecuta ningún check. Si vence el plazo de
+la inicialización, comprueba el archivo antes de volver a llamar: la escritura
+puede haber terminado aunque no se haya recibido la respuesta.
+
+Ninguna de estas herramientas admite cambiar la raíz ni los parámetros de
+arranque, ni crea o reemplaza el informe guardado. En proyectos versión 1,
+indican que no se ha configurado la arquitectura nativa sin iniciar ArchSentinel.
+
+### Ejecutar el preflight conjunto por MCP
+
+Con la versión 2, `list_checks` incluye una entrada con `name: "architecture"`
+y `kind: "architecture"`, sin `command` ni `args`. `run_preflight` sin selección
+o con `{ "checks": [] }` ejecuta todos los comandos configurados y luego un único
+análisis estático completo de arquitectura. Una selección explícita ejecuta
+solo esos checks: `run_check({ "name": "architecture" })` ejecuta solo
+arquitectura, y seleccionar solo comandos registra `NOT_SELECTED`.
+
+`run_check` y `run_preflight` devuelven el resultado guardado en
+`structuredContent.report`. Usa `report.passed` para el resultado global y
+`report.architecture.status` para distinguir un `FAIL` arquitectónico de un
+`ERROR` técnico. Ambos hacen fallar el conjunto y devuelven `isError: true`.
+`latest_report` lee el último informe guardado v1 o v2 sin consultar la
+configuración actual. Leer un informe fallido válido es una llamada correcta.
+Las herramientas independientes de ArchSentinel dejan ese informe intacto.
+
+## Arquitectura nativa en la CLI
+
+Con la configuración versión 2 de arriba, `agentic-preflight check` ejecuta
+los comandos configurados y después un único análisis estático completo de
+arquitectura. Para migrar desde la versión 1, conserva los demás checks y
+retira cualquier comando antiguo que ejecute ArchSentinel antes de activar
+el bloque nativo `architecture`. La CLI rechaza una configuración versión 2
+que tenga el bloque nativo y también un comando llamado `architecture`.
+
+Usa `agentic-preflight check architecture` para ejecutar solo arquitectura, o
+`agentic-preflight check test architecture` para ejecutar ambas comprobaciones.
+`check test` y `test` ejecutan solo el comando `test`, si está configurado, y
+registran arquitectura como `NOT_SELECTED`. Un `FAIL` o `ERROR` técnico de
+arquitectura hace que `check` termine con `1` y conserva los resultados de
+los comandos en el nuevo informe.
+
+La CLI guarda `.agentic-preflight/latest-report.json` con la versión de la
+configuración. La versión 2 incluye una sección `architecture` separada.
+`agentic-preflight report` lee la versión guardada sin consultar la
+configuración actual ni reescribir el archivo. Termina con `0` si el informe
+es válido, aunque la ejecución haya fallado, y con `1` si el informe es inválido
+o corresponde a una versión no admitida.
 
 ## Skills
 
@@ -317,6 +405,30 @@ La suite también comprueba contratos de arquitectura inválidos. La
 Las pruebas de lanzamiento fallido y timeout usan procesos controlados y se
 ejecutan sin ArchSentinel instalado; incluyen la conservación del informe anterior
 y la comprobación del arranque y terminación de los procesos.
+
+### Verificar la integración MCP nativa desde un clon limpio
+
+Parte de un clon limpio de una revisión de Preflight que incluya esta suite.
+Sigue la [preparación del fixture TypeScript](#fixture-de-arquitectura-typescript)
+para ejecutar `npm ci` y compilar ArchSentinel desde el commit fijado, con su
+lockfile congelado y en un directorio aparte. Luego ejecuta esto desde la raíz
+del clon de Preflight:
+
+```bash
+ARCHSENTINEL_CLI="${ARCHSENTINEL_ROOT:?Indica la ruta absoluta del clon de ArchSentinel}/dist/cli.js" \
+ARCHSENTINEL_MCP="$ARCHSENTINEL_ROOT/dist/mcp.js" \
+  npm run check
+```
+
+La suite nativa copia `examples/archsentinel-demo` a directorios temporales,
+conserva `test` y `typecheck` y reemplaza el comando `checks.architecture`
+heredado por el bloque `architecture` de v2. El cliente del agente se conecta
+solo a Preflight, que arranca el MCP de ArchSentinel fijado. La suite verifica
+`PASS`, `FAIL` y `ERROR`, compara la respuesta inmediata, el informe v2
+guardado y `latest_report`, y comprueba la recuperación y el cierre de
+procesos. El ejemplo original sigue en v1. Las comprobaciones se ejecutan sin
+proveedor de modelos ni credenciales de este. Sin `ARCHSENTINEL_MCP`, se omiten
+los casos nativos; si la ruta no está vacía pero es inválida, la suite falla.
 
 ## Licencia
 
