@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 
 import { resolve } from "node:path";
-import { initializeConfig, loadConfig } from "./config.js";
-import { loadLatestReport, runChecks, saveReport } from "./runner.js";
+import type { ArchitectureReportResult } from "./architecture/result-types.js";
+import { initializeConfig, loadVersionedConfig } from "./config.js";
+import { loadLatestVersionedReport, runVersionedChecks, saveReport } from "./runner.js";
 import { startMcpServer } from "./server.js";
-import type { PreflightReport } from "./types.js";
+import type { VersionedPreflightReport } from "./types.js";
 import { VERSION } from "./version.js";
 const root = resolve(process.env.AGENTIC_PREFLIGHT_ROOT ?? process.cwd());
 
@@ -30,7 +31,26 @@ function formatDuration(durationMs: number): string {
   return `${(durationMs / 1000).toFixed(1)}s`;
 }
 
-function printReport(report: PreflightReport): void {
+function printArchitecture(architecture: ArchitectureReportResult): void {
+  if (architecture.status === "NOT_SELECTED") {
+    process.stdout.write("NOT_SELECTED architecture\n");
+    return;
+  }
+  const marker = architecture.status.padEnd(9);
+  if (architecture.status === "ERROR") {
+    const { code, upstreamCode, message } = architecture.error;
+    const diagnostic = upstreamCode ? `${code}/${upstreamCode}` : code;
+    process.stdout.write(`${marker} architecture (${architecture.language})\n${diagnostic}: ${message}\n`);
+    return;
+  }
+  process.stdout.write(`${marker} architecture (${architecture.language}, ${architecture.style})\n`);
+  for (const finding of architecture.findings) {
+    const location = finding.line === undefined ? finding.file : `${finding.file}:${finding.line}`;
+    process.stdout.write(`${finding.severity} ${finding.ruleId} ${location}: ${finding.message}\n`);
+  }
+}
+
+function printReport(report: VersionedPreflightReport): void {
   for (const result of report.results) {
     const marker = result.status === "passed" ? "PASS" : result.status.toUpperCase();
     process.stdout.write(`${marker.padEnd(9)} ${result.name} (${formatDuration(result.durationMs)})\n`);
@@ -41,6 +61,7 @@ function printReport(report: PreflightReport): void {
       }
     }
   }
+  if (report.version === 2) printArchitecture(report.architecture);
   process.stdout.write(`\nPreflight ${report.passed ? "passed" : "failed"}.\n`);
 }
 
@@ -53,22 +74,13 @@ async function main(): Promise<void> {
       process.stdout.write(`Created ${path}\n`);
       break;
     }
-    case "check": {
-      const config = await loadConfig(root);
-      const report = await runChecks(root, config, args);
-      await saveReport(root, report);
-      printReport(report);
-      if (!report.passed) {
-        process.exitCode = 1;
-      }
-      break;
-    }
+    case "check":
     case "test": {
-      const config = await loadConfig(root);
-      if (!("test" in config.checks)) {
+      const config = await loadVersionedConfig(root);
+      if (command === "test" && !Object.hasOwn(config.checks, "test")) {
         throw new Error("No check named 'test' is configured");
       }
-      const report = await runChecks(root, config, ["test"]);
+      const report = await runVersionedChecks(root, config, command === "test" ? ["test"] : args);
       await saveReport(root, report);
       printReport(report);
       if (!report.passed) {
@@ -77,7 +89,7 @@ async function main(): Promise<void> {
       break;
     }
     case "report": {
-      printReport(await loadLatestReport(root));
+      printReport(await loadLatestVersionedReport(root));
       break;
     }
     case "mcp": {
