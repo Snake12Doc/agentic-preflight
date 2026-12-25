@@ -104,14 +104,15 @@ un directorio diferente.
 
 ## Servidor MCP
 
-Ejemplo de configuración del cliente después de instalar el paquete:
+Configura solo Preflight en el cliente MCP. En un clon de esta revisión,
+ejecuta `npm ci` y apunta el cliente a la CLI compilada:
 
 ```json
 {
   "mcpServers": {
     "agentic-preflight": {
-      "command": "npx",
-      "args": ["-y", "agentic-preflight", "mcp"],
+      "command": "/ruta/absoluta/a/node",
+      "args": ["/ruta/absoluta/a/agentic-preflight/dist/cli.js", "mcp"],
       "env": {
         "AGENTIC_PREFLIGHT_ROOT": "/absolute/path/to/project"
       }
@@ -120,8 +121,8 @@ Ejemplo de configuración del cliente después de instalar el paquete:
 }
 ```
 
-Para utilizar una copia local, sustituye `npx` por `node` y proporciona la ruta
-absoluta a `dist/cli.js` antes del argumento `mcp`.
+Preflight inicia ArchSentinel según la configuración del proyecto que se
+muestra a continuación. El cliente no necesita una entrada para ArchSentinel.
 
 ### Herramientas
 
@@ -166,6 +167,15 @@ opciones Git requieren soporte del servidor. `semantic: true` requiere, además
 del soporte del servidor, `architecture.allowSemantic: true` en la configuración
 de confianza del proyecto (desactivado por defecto). La revisión semántica puede
 enviar código fuente al proveedor configurado.
+
+| Build MCP de ArchSentinel | Análisis estático completo | Opciones Git y semánticas en el check directo |
+| --- | --- | --- |
+| `0.3.0` en `ba2d2d9` | Referencia fijada para la integración MCP real en CI | No admitidas |
+| `0.4.0` en `5754ac9` | Integración MCP real verificada localmente | Git: `changed` y `base`. Semántica: `semantic: true` con permiso del operador y proveedor configurado |
+
+Usa `archsentinel_list_languages` para consultar los lenguajes anunciados por
+tu build. El gate combinado siempre ejecuta un análisis estático completo,
+aunque el servidor admita alcance Git o revisión semántica.
 
 Lee `structuredContent.status`: `PASS` y `FAIL` son análisis completados y ambos
 llevan `isError: false`. Los fallos técnicos llevan `isError: true` y devuelven
@@ -429,6 +439,11 @@ guardado y `latest_report`, y comprueba la recuperación y el cierre de
 procesos. El ejemplo original sigue en v1. Las comprobaciones se ejecutan sin
 proveedor de modelos ni credenciales de este. Sin `ARCHSENTINEL_MCP`, se omiten
 los casos nativos; si la ruta no está vacía pero es inválida, la suite falla.
+
+La [primera ejecución en GitHub Actions](https://github.com/Snake12Doc/ArchSentinel/actions/runs/49116479244)
+aprobó los cinco casos MCP reales con Preflight `2709dd2` y ArchSentinel
+`ba2d2d9`. El workflow manual se ejecuta en el repositorio privado de
+ArchSentinel; consultar los logs requiere acceso a ese repositorio.
 
 ## Licencia
 
