@@ -99,14 +99,15 @@ different directory.
 
 ## MCP server
 
-Example client configuration after installing the package:
+Configure only Preflight in the MCP client. For a checkout of this revision,
+run `npm ci` and point the client at the built CLI:
 
 ```json
 {
   "mcpServers": {
     "agentic-preflight": {
-      "command": "npx",
-      "args": ["-y", "agentic-preflight", "mcp"],
+      "command": "/absolute/path/to/node",
+      "args": ["/absolute/path/to/agentic-preflight/dist/cli.js", "mcp"],
       "env": {
         "AGENTIC_PREFLIGHT_ROOT": "/absolute/path/to/project"
       }
@@ -115,8 +116,8 @@ Example client configuration after installing the package:
 }
 ```
 
-For a local checkout, replace `npx` with `node` and pass the absolute path to
-`dist/cli.js` before the `mcp` argument.
+Preflight starts ArchSentinel from the project's configuration below. The
+client does not need a separate ArchSentinel entry.
 
 ### Tools
 
@@ -160,6 +161,15 @@ analysis. Git options require upstream support. `semantic: true` also requires
 upstream support and `architecture.allowSemantic: true` in trusted project
 configuration (off by default). Semantic review can send source code to the
 configured provider.
+
+| ArchSentinel MCP build | Full static check | Git and semantic options on the direct check |
+| --- | --- | --- |
+| `0.3.0` at `ba2d2d9` | Pinned baseline for the real MCP integration in CI | Not supported |
+| `0.4.0` at `5754ac9` | Real MCP integration verified locally | Git: `changed` and `base`. Semantic: `semantic: true` with operator opt-in and a configured provider |
+
+Use `archsentinel_list_languages` for the languages advertised by your build.
+The combined gate always runs a full static check, even on a build that supports
+Git scope or semantic review.
 
 Read `structuredContent.status`: `PASS` and `FAIL` are completed analyses and
 both have `isError: false`. Technical failures have `isError: true` and return
@@ -409,6 +419,11 @@ v2 report, and `latest_report`, and checks recovery and process cleanup.
 The original example stays in v1. The checks run locally without a model
 provider or its credentials. Without `ARCHSENTINEL_MCP`, the native cases are
 skipped; a nonempty invalid path fails the suite.
+
+The [first GitHub Actions run](https://github.com/Snake12Doc/ArchSentinel/actions/runs/49116479244)
+passed all five real MCP cases with Preflight `2709dd2` and ArchSentinel
+`ba2d2d9`. The manual workflow runs in the private ArchSentinel repository;
+viewing its logs requires access to that repository.
 
 ## License
 
